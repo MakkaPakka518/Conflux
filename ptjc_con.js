@@ -22,6 +22,30 @@ function tmdbImage(path, size) {
 function tmdbPoster(path) { return tmdbImage(path, "w500"); }
 function tmdbBackdrop(path) { return tmdbImage(path, "w780"); }
 
+// 标题按 App 语言显示：中文环境优先用数据里自带的中文名
+// （tmdbTitle，如 FlixPatrol 条目的“梦魇绝镇”）；没有中文名就用原名；
+// 非中文环境用原名。只用数据里已有的字段，不靠 TMDB Key，不多发请求。
+function hasCJK(value) { return /[\u4e00-\u9fff\u3400-\u4dbf]/.test(String(value || "")); }
+function isChineseLocale(locale) {
+  var l = String(locale || "").toLowerCase().replace(/_/g, "-");
+  return l === "zh" || l.indexOf("zh-") === 0;
+}
+function pickTitle(raw, locale) {
+  var zh = isChineseLocale(locale);
+  var ordered = zh
+    ? [raw.tmdbTitle, raw.title, raw.sourceTitle, raw.displayTitle]
+    : [raw.title, raw.sourceTitle, raw.displayTitle, raw.tmdbTitle];
+  if (zh) {
+    for (var i = 0; i < ordered.length; i++) {
+      if (hasCJK(ordered[i])) return ordered[i];
+    }
+  }
+  for (var j = 0; j < ordered.length; j++) {
+    if (ordered[j]) return ordered[j];
+  }
+  return "";
+}
+
 function cleanStr(value) {
   return String(value == null ? "" : value).trim();
 }
@@ -92,7 +116,7 @@ function paginate(list, page, pageSize) {
   return result;
 }
 
-function listItemFromRaw(raw) {
+function listItemFromRaw(raw, locale) {
   if (!raw || raw.type === "text") return raw && raw.type === "text" ? null : null;
   var tmdbId = Number(raw.tmdbId || raw.id);
   if (!Number.isFinite(tmdbId) || tmdbId <= 0) return null;
@@ -102,7 +126,7 @@ function listItemFromRaw(raw) {
   // displayTitle / tmdbTitle 兜底，海报留空时由 App 的 TMDB 平台数据决定。
   var item = {
     ref: { source: "tmdb", id: String(tmdbId), mediaType: mediaType },
-    title: raw.title || raw.sourceTitle || raw.displayTitle || raw.tmdbTitle || "",
+    title: pickTitle(raw, locale),
     rating: toNumber(raw.rating, undefined),
     releaseDate: raw.releaseDate || undefined,
     genre: raw.genreTitle || undefined,
@@ -118,13 +142,13 @@ function listItemFromRaw(raw) {
   return item;
 }
 
-function toListItems(list) {
-  return (list || []).map(listItemFromRaw).filter(Boolean);
+function toListItems(list, locale) {
+  return (list || []).map(function (raw) { return listItemFromRaw(raw, locale); }).filter(Boolean);
 }
 
-function toListItemsPage(list, page, pageSize) {
+function toListItemsPage(list, page, pageSize, locale) {
   var p = paginate(list, page, pageSize);
-  return { items: toListItems(p.items), next: p.next };
+  return { items: toListItems(p.items, locale), next: p.next };
 }
 
 // ---- 豆瓣 ----
@@ -134,11 +158,11 @@ async function loadDouban(ctx, input) {
   var list = (data && data[params.channel || "tv"]) || [];
   list = sortList(list, params.sort_type);
   var page = pageOf(input);
-  if (params.airing !== "on") return toListItemsPage(list, page, 24);
+  if (params.airing !== "on") return toListItemsPage(list, page, 24, ctx.locale);
   // airing=on：保留更新集数/首播日，改用 url 条目，详情由本包 detail 还原。
   var paged = paginate(list, page, 24);
   var items = paged.items.map(function (raw) {
-    var base = listItemFromRaw(raw);
+    var base = listItemFromRaw(raw, ctx.locale);
     if (!base) return null;
     var mediaType = raw.mediaType || "tv";
     var link = "douban-airing:" + mediaType + ":" + String(Number(raw.tmdbId || raw.id));
@@ -148,7 +172,7 @@ async function loadDouban(ctx, input) {
       : raw.description;
     return {
       ref: { source: "url", id: link, mediaType: mediaType },
-      title: raw.title || "",
+      title: pickTitle(raw, ctx.locale),
       description: description,
       overview: description,
       rating: toNumber(raw.rating, undefined),
@@ -173,7 +197,7 @@ async function loadTheater(ctx, input) {
   else if (status === "upcoming") list = brandData.upcoming || [];
   else list = (brandData.upcoming || []).concat(brandData.aired || []);
   list = sortList(list, params.sort_type);
-  return toListItemsPage(list, pageOf(input), 24);
+  return toListItemsPage(list, pageOf(input), 24, ctx.locale);
 }
 
 // ---- 热门番剧 ----
@@ -187,7 +211,7 @@ async function loadBangumi(ctx, input) {
     if (genreName) list = list.filter(function (item) { return String(item.genreTitle || "").indexOf(genreName) !== -1; });
   }
   list = sortList(list, params.sort_type);
-  return toListItemsPage(list, pageOf(input), 24);
+  return toListItemsPage(list, pageOf(input), 24, ctx.locale);
 }
 
 // ---- 芒果TV热榜 ----
@@ -196,7 +220,7 @@ async function loadMangoTV(ctx, input) {
   var data = await fetchJson(ctx, "mgtv-hot.json");
   var list = (data && data[params.sort_by || "tv"]) || [];
   list = sortList(list, params.sort_type);
-  return toListItemsPage(list, pageOf(input), 24);
+  return toListItemsPage(list, pageOf(input), 24, ctx.locale);
 }
 
 // ---- 骨朵热榜 ----
@@ -204,7 +228,7 @@ async function loadGuduo(ctx, input) {
   var params = (input && input.params) || {};
   var data = await fetchJson(ctx, "guduo-hot.json");
   var list = (data && data.categories && data.categories[params.category || "剧集"]) || [];
-  return toListItemsPage(list, pageOf(input), 24);
+  return toListItemsPage(list, pageOf(input), 24, ctx.locale);
 }
 
 // ---- 动画疯人气榜 ----
@@ -223,7 +247,7 @@ async function loadAniGamer(ctx, input) {
       ? ((data.filters && data.filters.monthly && data.filters.monthly[filter] && data.filters.monthly[filter][selectedValue] && data.filters.monthly[filter][selectedValue][String(page)]) || [])
       : ((data.lists[sort] && data.lists[sort][String(page)]) || []);
     list = await enrichAniGamer(ctx, list);
-    var result = { items: toListItems(list) };
+    var result = { items: toListItems(list, ctx.locale) };
     if (page < pageLimit) result.next = { type: "page", page: page + 1 };
     return result;
   } catch (error) {
@@ -264,7 +288,7 @@ async function loadFlixPatrol(ctx, input) {
     seen[key] = true;
     unique.push(item);
   });
-  return toListItemsPage(unique, pageOf(input), 24);
+  return toListItemsPage(unique, pageOf(input), 24, ctx.locale);
 }
 
 // ---- 爱优腾芒哔-看点 ----
@@ -554,7 +578,7 @@ var tmdbId = Number(entry.tmdbId);
 if (!Number.isFinite(tmdbId) || tmdbId <= 0) return null;
 return {
 ref: { source: "tmdb", id: String(tmdbId), mediaType: mediaType},
-title: mgTitleClean(entry.displayTitle || entry.title),
+title: mgTitleClean(pickTitle(entry, ctx.locale)),
 description: entry.teaser || "",
 overview: entry.teaser || "",
 rating: Number(entry.rating) > 0? Number(entry.rating): undefined,
@@ -613,8 +637,8 @@ function episodesOfHub(raw, ref) {
   return episodes;
 }
 
-function detailItemFromRaw(raw, ref) {
-  var title = raw.title || raw.sourceTitle || raw.displayTitle || raw.tmdbTitle || "";
+function detailItemFromRaw(raw, ref, locale) {
+  var title = pickTitle(raw, locale);
   var poster = tmdbPoster(raw.posterPath);
   var backdrop = tmdbBackdrop(raw.backdropPath);
   var item = {
@@ -702,7 +726,7 @@ async function loadDetailCon(ctx, input) {
     return null;
   }
   var raw = await findRawByTmdb(ctx, tmdbId, mediaType);
-  if (raw) return detailItemFromRaw(raw, ref);
+  if (raw) return detailItemFromRaw(raw, ref, ctx.locale);
   // 数据文件里没有：有 TMDB Key 就用 TMDB 详情接口补一个最小详情，
   // 否则返回 null，让 App 按协议处理。不要返回标题为空的 DetailItem。
   try {
@@ -750,7 +774,7 @@ var SORT_TYPES = [
 definePackage({
   id: "makkapakka.hub_list_con",
   title: "平台剧场",
-  version: "2.2.10",
+  version: "2.2.11",
   engine: 1,
   permissions: {
     network: [
