@@ -203,12 +203,12 @@ async function series(ctx, id, p) {
   catch (error) { detailCache.delete(cacheKey); throw error; }
 }
 // 播放页 share 链接统一映射为 /play/<id>/<ep>/index.m3u8。
+// 分享/播放地址的域名会换（svip.czzyplay.com、svip11.czzyplay.com……），
+// 只认 czzyplay.com 自家子域名，主机原样保留，不写死。
 function shareToPlay(url) {
   var text = String(url || "");
-  var share = /^https:\/\/svip\.czzyplay\.com\/share\/([1-9]\d*)\/([A-Za-z0-9_-]{1,64})\/?(?:[?#][^\s\\]*)?$/.exec(text);
-  if (share) return "https://svip.czzyplay.com/play/" + share[1] + "/" + share[2] + "/index.m3u8";
-  var play = /^https:\/\/svip\.czzyplay\.com\/play\/([1-9]\d*)\/([A-Za-z0-9_-]{1,64})\/index\.m3u8(?:[?#][^\s\\]*)?$/.exec(text);
-  return play ? "https://svip.czzyplay.com/play/" + play[1] + "/" + play[2] + "/index.m3u8" : "";
+  var m = /^https:\/\/((?:[A-Za-z0-9-]+\.)*czzyplay\.com)\/(?:share|play)\/([1-9]\d*)\/([A-Za-z0-9_-]{1,64})(?:\/index\.m3u8)?\/?(?:[?#][^\s\\]*)?$/.exec(text);
+  return m ? "https://" + m[1] + "/play/" + m[2] + "/" + m[3] + "/index.m3u8" : "";
 }
 
 /* ---------------------------------------------- TMDB 跨包聚合匹配
@@ -381,14 +381,38 @@ function qualityFromPlaylist(text) {
 }
 function qualityFromText(text) {
   var t = String(text || "").toLowerCase();
-  if (/(2160p?|3840|4k|uhd)/.test(t)) return "4K";
-  if (/(1440p?|2560|2k)/.test(t)) return "2K";
-  if (/(1080p?|1920)/.test(t)) return "1080P";
-  if (/(720p?|1280)/.test(t)) return "720P";
-  if (/(480p?|854)/.test(t)) return "480P";
+  if (/(2160p|3840x2160|4k|uhd)/.test(t)) return "4K";
+  if (/(1440p|2560x1440|2k)/.test(t)) return "2K";
+  if (/(1080p|1920x1080)/.test(t)) return "1080P";
+  if (/(720p|1280x720)/.test(t)) return "720P";
+  if (/(480p|854x480)/.test(t)) return "480P";
   if (/蓝光|超清/.test(t)) return "1080P";
   if (/高清|\bhd\b|hd中字/.test(t)) return "1080P";
   return "";
+}
+// 分片地址里的码率目录是本站唯一的画质档位：实测 3000k 分片是
+// 1920x800（1080P 档）。清单本身没有 RESOLUTION 时，用它兜底。
+// 3000k=1080P 是实测的，其余档位按常见 HLS 码率阶梯推断。
+function qualityFromSegmentBitrate(text) {
+  var m = /\/(\d+)k\/[^\s"']*\.ts/i.exec(String(text || ""));
+  if (!m) return "";
+  var kbps = Number(m[1]);
+  if (kbps >= 4500) return "4K";
+  if (kbps >= 2500) return "1080P";
+  if (kbps >= 1200) return "720P";
+  if (kbps >= 700) return "480P";
+  if (kbps > 0) return "360P";
+  return "";
+}
+// 地址里的画质只认带 p 的写法（如 /720p/、_1080p.m3u8），
+// 裸数字（vod id、token 里都可能出现 720/1280）不算，否则会误标。
+function qualityFromUrl(url) {
+  var m = /(?:^|[^0-9a-z])(2160p|1440p|1080p|720p|480p|360p|4k|2k)(?:[^0-9a-z]|$)/i.exec(String(url || "").toLowerCase());
+  if (!m) return "";
+  var q = m[1].toLowerCase();
+  if (q === "4k") return "4K";
+  if (q === "2k") return "2K";
+  return q.toUpperCase();
 }
 function checkMasterPlaylist(text) {
   if (!/^\s*#EXTM3U\b/.test(text)) throw unavailable("[资源聚合] 播放地址未返回 HLS 清单");
@@ -480,8 +504,9 @@ async function buildStreams(ctx, candidates, episode, p, hint) {
         if (p) await checkHLS(ctx, p, url, new Set(), text);
         else checkMasterPlaylist(text);
         var quality = qualityFromPlaylist(text) ||
+          qualityFromSegmentBitrate(text) ||
           qualityFromText(source.name + " " + episode.label + " " + (hint || "")) ||
-          qualityFromText(source.url);
+          qualityFromUrl(source.url);
         var line = source.name ? " · " + source.name : "";
         var id = (quality ? quality + "-" : "play-") + String(source.name || "line").replace(/[^A-Za-z0-9\u4e00-\u9fa5]+/g, "-").replace(/^-+|-+$/g, "") || "play";
         return {
@@ -630,7 +655,7 @@ var CATEGORIES = [
 definePackage({
   id: "czzyplay.makka_con",
   title: "资源聚合",
-  version: "1.0.5",
+  version: "1.0.6",
   engine: 1,
   permissions: {
     network: [
